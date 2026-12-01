@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Regenerate the index page of the local reports folder.
+
+Scans REPORTS_DIR for .html files, reads each one's <title> and optional
+<meta name="description">, and writes index.html listing them newest first,
+so reports are listed by their real titles instead of by filename.
+
+Usage:
+    report-index            # rewrite index.html
+    report-index --print    # write nothing, list what it found
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import hashlib
+import html
+import os
+import re
+import sys
+from pathlib import Path
+
+REPORTS_DIR = Path(os.environ.get("REPORTS_DIR", Path.home() / "reports")).expanduser()
+
+# A leading ISO date in the filename is the report's date. Without one we fall
+# back to the file's mtime, which is less stable but never absent.
+DATE_PREFIX = re.compile(r"^(\d{4}-\d{2}-\d{2})[-_]?(.*)$")
+
+TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+DESC_RE = re.compile(
+    r"""<meta\s+[^>]*name\s*=\s*["']description["'][^>]*content\s*=\s*["'](.*?)["']""",
+    re.IGNORECASE | re.DOTALL,
+)
+TAG_RE = re.compile(r"<[^>]+>")
+
+
+def read_meta(path: Path) -> tuple[str, str]:
+    """Return (title, description) for a report, falling back to its filename."""
+    try:
+        # The head is enough: <title> and <meta> live there. Reading whole
+        # reports would make indexing cost grow with the archive.
+        head = path.read_text(encoding="utf-8", errors="replace")[:8192]
+    except OSError:
+        head = ""
+
+    title = ""
+    m = TITLE_RE.search(head)
+    if m:
+        title = html.unescape(TAG_RE.sub("", m.group(1))).strip()
+    if not title:
+        stem = path.stem
+        dm = DATE_PREFIX.match(stem)
+        if dm and dm.group(2):
+            stem = dm.group(2)
+        title = stem.replace("-", " ").replace("_", " ").strip() or path.name
+
+    desc = ""
+    m = DESC_RE.search(head)
+    if m:
+        desc = html.unescape(m.group(1)).strip()
+
+    return title, desc
+
+
+def report_date(path: Path) -> dt.date:
+    m = DATE_PREFIX.match(path.stem)
+    if m:
+        try:
+            return dt.date.fromisoformat(m.group(1))
+        except ValueError:
+            pass
+    return dt.date.fromtimestamp(path.stat().st_mtime)
+
+
+def collect(directory: Path) -> list[dict]:
+    items = []
+    for path in sorted(directory.glob("*.html")):
+        if path.name == "index.html":
+            continue
+        title, desc = read_meta(path)
+        stat = path.stat()
+        items.append(
+            {
+                "name": path.name,
+                "title": title,
+                "desc": desc,
+                "date": report_date(path),
+                "mtime": stat.st_mtime,
+                "size": stat.st_size,
+            }
+        )
+    # Newest first, by date then mtime, so same-day reports stay in write order.
+    items.sort(key=lambda i: (i["date"], i["mtime"]), reverse=True)
+    return items
+
+
+def human_size(n: int) -> str:
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.0f} KB"
+    return f"{n / (1024 * 1024):.1f} MB"
+
+
+PAGE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Reports</title>
+<link rel="stylesheet" href="report.css?v={css_version}">
+</head>
+<body>
+<main>
+<h1>Reports</h1>
+<p class="report-sub">{count} &middot; generated {generated}</p>
+<hr class="report-rule">
+<hr class="report-rule">
+{body}
+<p class="report-foot">Folder: <code>{directory}</code></p>
+</main>
+</body>
+</html>
+"""
+
+
+def accent_class(name: str) -> str:
+    """One of six accent classes, chosen from the filename.
+
+    Hashed rather than taken from the position in the list, so a report keeps its colour as
+    others are published around it. blake2b rather than hash(): the builtin is salted per
+    process, so the colours would change on every run.
+    """
+    digest = hashlib.blake2b(name.encode("utf-8"), digest_size=2).digest()
+    return f"a{int.from_bytes(digest, 'big') % 6 + 1}"
+
+
+def render(items: list[dict], directory: Path) -> str:
+    """The index. All styling comes from report.css; nothing here carries CSS."""
+    if items:
+        rows = []
+        for n, item in enumerate(items, 1):
+            desc = (
+                f'\n      <div class="desc">{html.escape(item["desc"])}</div>'
+                if item["desc"]
+                else ""
+            )
+            rows.append(
+                "  <li>\n"
+                f'    <a class="report-card {accent_class(item["name"])}" '
+                f'href="./{html.escape(item["name"])}">\n'
+                f'      <span class="num" aria-hidden="true">{n:02d}</span>\n'
+                f'      <div class="title">{html.escape(item["title"])}</div>{desc}\n'
+                '      <div class="meta">'
+                f'<span class="date">{item["date"].isoformat()}</span>'
+                '<span class="dot">&middot;</span>'
+                f'<span>{human_size(item["size"])}</span>'
+                '<span class="dot">&middot;</span>'
+                f'<span class="file">{html.escape(item["name"])}</span>'
+                "</div>\n"
+                "    </a>\n"
+                "  </li>"
+            )
+        body = '<ul class="report-list">\n' + "\n".join(rows) + "\n</ul>"
+    else:
+        body = (
+            '<div class="report-empty">No reports yet. '
+            "Publish one with <code>report-publish &lt;file.html&gt;</code>.</div>"
+        )
+
+    return PAGE.format(
+        count=f"{len(items)} report" + ("" if len(items) == 1 else "s"),
+        generated=dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+        body=body,
+        directory=html.escape(str(directory)),
+        # Same cache-buster report-chrome puts on every report: the stylesheet's mtime.
+        css_version=_css_version(directory),
+    )
+
+
+def _css_version(directory: Path) -> str:
+    try:
+        return str(int((directory / "report.css").stat().st_mtime))
+    except OSError:
+        return "0"
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Regenerate the reports folder index.")
+    ap.add_argument(
+        "--dir",
+        type=Path,
+        default=REPORTS_DIR,
+        help=f"reports directory (default: {REPORTS_DIR})",
+    )
+    ap.add_argument(
+        "--print",
+        dest="dry",
+        action="store_true",
+        help="list what was found and write nothing",
+    )
+    args = ap.parse_args()
+
+    directory: Path = args.dir
+    if not directory.is_dir():
+        print(f"report-index: no such directory: {directory}", file=sys.stderr)
+        return 1
+
+    items = collect(directory)
+
+    if args.dry:
+        for item in items:
+            print(f'{item["date"]}  {item["name"]}  {item["title"]}')
+        print(f"({len(items)} report(s), index not written)")
+        return 0
+
+    out = directory / "index.html"
+    out.write_text(render(items, directory), encoding="utf-8")
+    os.chmod(out, 0o644)
+    print(f"{out}  ({len(items)} report(s))")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

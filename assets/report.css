@@ -1,0 +1,406 @@
+/* The one stylesheet for every report in the folder.
+ *
+ * Reports are plain semantic HTML and carry no CSS of their own. `report-chrome` links this
+ * file into every report at publish time, and `--normalize` strips whatever the page
+ * brought, so every report looks like every other one.
+ *
+ * Palette: birds-of-paradise, dark by default, with a cream light variant under
+ * prefers-color-scheme: light. Everything below the Tokens section reads tokens only, so
+ * swapping the palette is an edit to one block.
+ */
+
+/* ---------- Tokens ---------- */
+
+/* Roles: headings amber, accent coral, links sky, inline code orange, code blocks sage,
+   list bullets green. The token names (--yellow, --purple, ...) are generic; each holds
+   the nearest birds-of-paradise hue. */
+:root {
+  --bg:        #372725;  /* brown ground */
+  --bg-soft:   #3f2c29;  /* half a step up, for pre, toc, charts */
+  --surface:   #46312e;
+  --surface-2: #553a36;
+  --border:    #5b413d;
+  --border-dim:#4a3532;
+  --text:      #e8dcb4;  /* cream */
+  --text-dim:  #c8b89c;  /* 7.3:1 */
+  --muted:     #b3a48f;  /* 5.8:1 */
+  --faint:     #a08878;  /* 4.25:1 */
+
+  --red:    #ef5d32;  /* coral */
+  --green:  #8cc47a;
+  --yellow: #efac32;  /* gold */
+  --blue:   #6c99bb;  /* sky */
+  --purple: #c2294d;  /* rose. Edges only: 2.5:1, never text */
+  --aqua:   #86b4bb;  /* cyan */
+  --orange: #ff9930;
+  --amber:  #efb732;
+  --sage:   #7daf9c;
+  --coral-text: #ff8a65; /* coral light enough to read, 6.1:1 */
+
+  --accent:  #ef5d32;          /* coral: rules, edges, focus. 4.25:1, so not body text */
+  --heading: var(--amber);     /* h2, th, toc label */
+  --link:    var(--blue);
+  --code:    var(--orange);
+  --select:  #a41742;          /* cream on it is 5.5:1 */
+
+  --measure: 46rem;
+  --gutter: 16px;
+  --radius: 6px;
+
+  /* Chrome and metadata are monospace; prose is a reading face. */
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --sans: ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif;
+
+  color-scheme: dark;
+}
+
+/* Six accents, cycled per card so a list of reports has rhythm instead of being one
+   grey rectangle repeated. The class is chosen from a hash of the filename, so a
+   report keeps its colour as others are added around it. All six are text-safe (4.25:1
+   or better) because the card number is drawn in its accent; rose is not among them. */
+.a1 { --card-accent: var(--yellow); }
+.a2 { --card-accent: var(--aqua); }
+.a3 { --card-accent: var(--orange); }
+.a4 { --card-accent: var(--blue); }
+.a5 { --card-accent: var(--coral-text); }
+.a6 { --card-accent: var(--green); }
+
+/* Light: the same hues darkened onto cream, each 4.5:1 or better on --bg. */
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --bg: #f6eedb; --bg-soft: #f1e7cf; --surface: #efe4c8; --surface-2: #e8dcb4;
+    --border: #d8c8a6; --border-dim: #e8dcb4;
+    --text: #372725; --text-dim: #5b413d; --muted: #6e5a50; --faint: #7d675d;
+    --red: #a33a1c; --green: #436b33; --yellow: #7a5200; --blue: #3d6a8c;
+    --purple: #a41742; --aqua: #2f6b70; --orange: #a85200; --amber: #7a5200;
+    --sage: #3f6f5f; --coral-text: #a33a1c;
+    --accent: #a33a1c; --select: #efb732;
+    color-scheme: light;
+  }
+}
+
+/* Explicit overrides, so a page or a person can pin a theme regardless of the system. */
+:root[data-theme="light"] {
+  --bg: #f6eedb; --bg-soft: #f1e7cf; --surface: #efe4c8; --surface-2: #e8dcb4;
+  --border: #d8c8a6; --border-dim: #e8dcb4;
+  --text: #372725; --text-dim: #5b413d; --muted: #6e5a50; --faint: #7d675d;
+  --red: #a33a1c; --green: #436b33; --yellow: #7a5200; --blue: #3d6a8c;
+  --purple: #a41742; --aqua: #2f6b70; --orange: #a85200; --amber: #7a5200;
+  --sage: #3f6f5f; --coral-text: #a33a1c;
+  --accent: #a33a1c; --select: #efb732;
+  color-scheme: light;
+}
+
+/* ---------- Base ---------- */
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.65 ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif;
+  font-synthesis-weight: none;
+}
+
+/* The content column. A report wraps its body in one of these; report-chrome injects the
+   breadcrumb inside it so the chrome and the prose share a left edge. */
+main, .wrap {
+  display: block;
+  max-width: var(--measure);
+  margin: 0 auto;
+  padding: 2.25rem var(--gutter) 4rem;
+}
+
+h1, h2, h3, h4 { line-height: 1.25; letter-spacing: -0.01em; }
+h1 { font-size: 1.6rem; margin: 0 0 .4rem; }
+h2 {
+  font-size: 1.2rem;
+  margin: 2.25rem 0 .6rem;
+  padding-top: .9rem;
+  border-top: 1px solid var(--border-dim);
+  color: var(--heading);
+}
+/* h3 is full --text and bold: a subheading is never dimmer than body text. */
+h3 { font-size: 1rem; font-weight: 700; margin: 1.6rem 0 .4rem; color: var(--text); }
+h4 { font-size: .9375rem; margin: 1.1rem 0 .3rem; color: var(--muted); }
+
+/* The standfirst: the paragraph directly under the title. */
+h1 + p { color: var(--muted); font-size: 1.0625rem; margin: 0 0 1.25rem; }
+
+p { margin: 0 0 1rem; }
+
+a { color: var(--link); text-underline-offset: 2px; }
+a:hover { text-decoration-thickness: 2px; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
+
+strong { color: var(--text); font-weight: 650; }
+em { color: var(--text-dim); }
+
+ul, ol { margin: 0 0 1rem; padding-left: 1.3rem; }
+li { margin: .3rem 0; }
+li::marker { color: var(--green); }
+
+::selection { background: var(--select); color: var(--text); }
+
+code, kbd, samp {
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: .875em;
+}
+:not(pre) > code {
+  background: var(--surface);
+  border: 1px solid var(--border-dim);
+  border-radius: 4px;
+  padding: .08em .32em;
+  color: var(--code);
+  overflow-wrap: anywhere;
+}
+pre {
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--sage);
+  border-radius: var(--radius);
+  padding: .85rem 1rem;
+  overflow-x: auto;
+  margin: 0 0 1.25rem;
+  line-height: 1.5;
+}
+pre code { background: none; border: 0; padding: 0; color: var(--text); font-size: .8125rem; }
+
+blockquote {
+  margin: 0 0 1.25rem;
+  padding: .1rem 0 .1rem 1rem;
+  border-left: 3px solid var(--purple);
+  color: var(--muted);
+  font-style: italic;
+}
+
+hr { border: 0; border-top: 1px solid var(--border-dim); margin: 2rem 0; }
+
+/* Tables scroll rather than overflow the page on a phone. */
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0 0 1.25rem;
+  font-size: .9375rem;
+  display: block;
+  overflow-x: auto;
+}
+th, td { text-align: left; padding: .45rem .7rem; border-bottom: 1px solid var(--border-dim); }
+th {
+  color: var(--heading); font-weight: 600; white-space: nowrap;
+  font-family: var(--mono); font-size: .8125rem;
+  border-bottom-color: var(--border);
+}
+/* Code in a cell stays whole. The prose rule above wraps it anywhere, which in a narrow
+   column broke `--text-dim` into one letter per line; a table scrolls instead. */
+td > code, th > code { overflow-wrap: normal; white-space: nowrap; }
+tbody tr:hover td { background: var(--bg-soft); }
+tbody tr:last-child td { border-bottom: 0; }
+
+img, svg, video { max-width: 100%; height: auto; }
+figure { margin: 0 0 1.25rem; }
+figcaption { color: var(--muted); font-size: .8125rem; margin-top: .4rem; }
+
+/* ---------- Charts ---------- */
+
+/* Wrap an inline SVG chart in <figure class="report-chart">. No script, no network: a
+   chart is as static as the rest of the page. */
+.report-chart {
+  margin: 1.25rem 0 1.75rem;
+  padding: .9rem .9rem .5rem;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--blue);
+  border-radius: var(--radius);
+  overflow-x: auto;
+}
+.report-chart svg { max-width: 100%; height: auto; display: block; }
+/* The caption is the chart's title and belongs above it, where a heading would be. */
+.report-chart > figcaption {
+  order: -1;
+  margin: 0 0 .6rem;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: .8125rem;
+  font-weight: 600;
+}
+.report-chart { display: flex; flex-direction: column; }
+/* Legend swatches from Observable Plot, if you use it. */
+.report-chart [class*="-swatches"] {
+  font-family: var(--mono) !important;
+  font-size: .75rem !important;
+  color: var(--muted);
+  margin-bottom: .4rem;
+}
+/* The swatch is a tiny inline SVG inside its label. The `display:block` above is for the
+   CHART svg; applied to a swatch it pushes every label onto its own line and turns a
+   one-line legend into a five-line column. */
+.report-chart [class*="-swatches"] svg {
+  display: inline-block;
+  vertical-align: middle;
+  max-width: none;
+}
+.report-chart [class*="-swatch"] { margin-right: .9rem; }
+
+/* ---------- Colour swatches ---------- */
+/* A report that names a colour shows it: a hex code alone is a lookup, the chip is the
+   answer. The colour travels as a custom property on the element,
+   `<span class="swatch" style="--c:#efac32">#efac32</span>`, so the page still writes no
+   CSS and report-chrome (which strips <style> blocks, not inline properties) keeps it.
+   The ring is the text colour at low alpha, so a chip close to the page background, a
+   brown on this brown, still has an edge in both themes. */
+.swatch {
+  display: inline-flex; align-items: center; gap: .4em;
+  font-family: var(--mono); font-size: .875em; white-space: nowrap;
+}
+.swatch::before {
+  content: ""; width: 1em; height: 1em; flex: none;
+  border-radius: 3px; background: var(--c, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 35%, transparent);
+}
+/* A larger block, for a palette table's own column: the colour IS the cell. */
+.swatch-block {
+  display: inline-block; width: 2.75rem; height: 1.5rem; vertical-align: middle;
+  border-radius: var(--radius); background: var(--c, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 35%, transparent);
+}
+
+/* ---------- Chrome: breadcrumb and contents, injected by report-chrome ---------- */
+
+.report-chrome { font: 0.8125rem/1.5 var(--mono); margin: 0 0 1.5rem; }
+/* Only when no content column was found to sit inside: then it supplies its own gutter. */
+.report-chrome-bare { max-width: var(--measure); margin: 0 auto 1.5rem; padding: 1.5rem var(--gutter) 0; }
+
+.report-crumbs {
+  display: flex; flex-wrap: wrap; gap: .4rem; align-items: baseline;
+  color: var(--muted);
+  padding-bottom: .7rem;
+  border-bottom: 1px solid var(--border-dim);
+}
+/* A prompt mark. It is the one piece of decoration on the page and it earns its place by
+   saying, in one character, that this is a path you are standing in. */
+.report-crumbs::before { content: "~/"; color: var(--faint); opacity: .7; }
+.report-crumbs a { color: var(--muted); text-decoration: none; }
+.report-crumbs a:hover { color: var(--link); text-decoration: underline; }
+.report-crumbs .sep { opacity: .5; }
+.report-crumbs .here { color: var(--text); font-weight: 600; }
+
+.report-toc {
+  margin: 1.25rem 0 2rem;
+  background: var(--bg-soft);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: .55rem .95rem;
+}
+.report-toc { border-left: 3px solid var(--accent); }
+.report-toc > summary {
+  cursor: pointer; font-weight: 600; list-style: none; color: var(--heading);
+  font-family: var(--mono); font-size: .8125rem; letter-spacing: .02em;
+  text-transform: lowercase;
+}
+.report-toc > summary::-webkit-details-marker { display: none; }
+.report-toc > summary::after { content: " \25BE"; opacity: .6; }
+.report-toc[open] > summary::after { content: " \25B4"; }
+.report-toc ol { list-style: none; margin: .6rem 0 .3rem; padding: 0; }
+.report-toc li { margin: .28rem 0; }
+.report-toc li.sub { padding-left: 1.1rem; font-size: .9375em; }
+.report-toc li.sub a { color: var(--muted); }
+.report-toc a { color: var(--text-dim); text-decoration: none; }
+.report-toc a:hover { color: var(--link); text-decoration: underline; }
+
+:target { scroll-margin-top: 1rem; }
+
+/* ---------- The index ---------- */
+
+.report-sub {
+  font-family: var(--mono);
+  color: var(--muted);
+  font-size: .8125rem;
+  margin: 0 0 .9rem;
+}
+/* A terminal rule under the header: solid in the accent, then a dim hairline. Cheap, and
+   it gives the page a top edge instead of starting in mid-air. */
+.report-rule { height: 2px; background: var(--accent); border: 0; margin: 0 0 .25rem; opacity: .9; }
+.report-rule + .report-rule { height: 1px; background: var(--border); opacity: 1; margin-bottom: 1.75rem; }
+
+.report-list { list-style: none; margin: 0; padding: 0; }
+.report-list li { margin: 0 0 .7rem; }
+
+/* The default lives on the PARENT so the cards inherit it. Setting it on `.report-card`
+   instead loses to nothing and beats everything: `.aN` and `.report-card` have the same
+   specificity, so the later rule won and every card came out the same yellow. An inherited
+   value is overridden by any declaration on the element itself, which is the behaviour
+   wanted here. */
+.report-list { --card-accent: var(--accent); }
+
+.report-card {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0 .85rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--card-accent);
+  border-radius: var(--radius);
+  padding: .85rem 1.05rem;
+  text-decoration: none;
+  color: inherit;
+  transition: background .12s ease, border-color .12s ease, transform .12s ease;
+}
+.report-card:hover { background: var(--surface-2); transform: translateX(2px); }
+.report-card:focus-visible { outline: 2px solid var(--card-accent); outline-offset: 2px; }
+
+/* The index number. Monospace and in the card's own accent, so the column of them reads
+   as a list you could address by number. */
+.report-card .num {
+  grid-row: 1 / span 3;
+  font-family: var(--mono);
+  font-size: .8125rem;
+  color: var(--card-accent);
+  opacity: .85;
+  padding-top: .15rem;
+}
+.report-card .title { font-weight: 650; color: var(--text); font-size: 1.0625rem; }
+.report-card:hover .title { color: var(--card-accent); }
+.report-card .desc { color: var(--text-dim); font-size: .9375rem; margin-top: .25rem; }
+.report-card .meta {
+  font-family: var(--mono);
+  color: var(--faint);
+  font-size: .75rem;
+  margin-top: .55rem;
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  align-items: baseline;
+}
+/* The date is the useful half of the metadata and the filename is the least useful, so
+   they stop being one undifferentiated grey run-on. */
+.report-card .meta .date { color: var(--muted); }
+.report-card .meta .file { opacity: .65; overflow-wrap: anywhere; }
+.report-card .meta .dot { opacity: .4; }
+
+.report-empty {
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  padding: 2rem 1.1rem;
+  color: var(--muted);
+  text-align: center;
+  font-family: var(--mono);
+  font-size: .875rem;
+}
+.report-foot {
+  margin-top: 2.5rem;
+  padding-top: .9rem;
+  border-top: 1px solid var(--border-dim);
+  color: var(--faint);
+  font-size: .75rem;
+  font-family: var(--mono);
+}
+
+@media print {
+  .report-chrome, .report-toc { display: none; }
+  body { background: #fff; color: #000; }
+}

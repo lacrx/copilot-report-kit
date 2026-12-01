@@ -1,0 +1,15 @@
+{
+  "rules": {
+    "length/sentence": "hard",
+    "length/paragraph": "soft",
+    "dictionary/not-approved-word": "soft",
+    "verb/progressive": "soft",
+    "verb/perfect": "soft",
+    "verb/passive": "off",
+    "style/semicolon": "off",
+    "style/contraction": "off",
+    "style/phrasal-verb": "soft",
+    "style/hedge": "soft",
+    "style/marketing": "soft"
+  }
+}

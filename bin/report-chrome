@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""Add breadcrumbs and a table of contents to a published report.
+
+Run at publish time rather than written into each report by hand, because a thing you have
+to remember on every page is a thing that will be missing from some of them. It is also
+idempotent: the injected block is fenced by markers and replaced on a re-run, so republishing
+a report does not stack two of everything.
+
+What it adds, inside the fence, directly after <body>:
+
+  * a breadcrumb back to the index, because a report opened from a link had no way back
+  * a table of contents built from the report's own <h2> and <h3>, when there are at least
+    two of them
+
+It also makes every link open in a new tab, so a click never loses your place in the report.
+In-page `#` links are left alone: they move within the page, so they already keep the place.
+
+Headings without an `id` get a slugified one, so the contents can link to them and so a link
+to a section survives being pasted somewhere.
+
+Usage:
+    report-chrome <file.html> [...]     # rewrite those reports in place
+    report-chrome --all                 # every report in REPORTS_DIR
+    report-chrome --strip <file.html>   # remove the block, leave the ids
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import os
+import re
+import sys
+import unicodedata
+from pathlib import Path
+
+REPORTS_DIR = Path(os.environ.get("REPORTS_DIR", Path.home() / "reports")).expanduser()
+
+START = "<!-- report-chrome:start -->"
+END = "<!-- report-chrome:end -->"
+TOC_START = "<!-- report-chrome-toc:start -->"
+TOC_END = "<!-- report-chrome-toc:end -->"
+
+# The breadcrumb goes at the top of the content column, above the title: it is where you
+# are, so it is read before the page. The contents go UNDER the title and its standfirst,
+# because a page that opens with a list of its own sections before saying what it is reads
+# backwards. That is why these are two insertions rather than one block.
+H1_RE = re.compile(r"</h1\s*>", re.IGNORECASE)
+LEAD_RE = re.compile(r"\s*<p\b[^>]*>.*?</p\s*>", re.IGNORECASE | re.DOTALL)
+
+TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+BODY_OPEN_RE = re.compile(r"<body\b[^>]*>", re.IGNORECASE)
+# The first thing that looks like the content column. Injecting after <body> instead puts
+# the breadcrumb flush at the window edge while the prose sits in a centred column, which
+# reads as a bug. Matching the container makes the chrome inherit its width and padding, so
+# it lines up with the first heading whatever that width is.
+CONTAINER_RE = re.compile(
+    r"""<(?:main|article)\b[^>]*>"""
+    r"""|<div\b[^>]*\bclass\s*=\s*["'][^"']*\b(?:wrap|wrapper|container|content|page)\b[^"']*["'][^>]*>""",
+    re.IGNORECASE,
+)
+HEAD_CLOSE_RE = re.compile(r"</head\s*>", re.IGNORECASE)
+HEADING_RE = re.compile(r"<(h[23])\b([^>]*)>(.*?)</\1\s*>", re.IGNORECASE | re.DOTALL)
+ID_RE = re.compile(r"""\bid\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+TAG_RE = re.compile(r"<[^>]+>")
+# The surrounding whitespace goes with the fence. apply() inserts each block with a newline
+# on both sides; stripping only the fence left those newlines behind, so every republish
+# added blank lines. Eating all of it also cleans pages that already accumulated some.
+FENCE_RE = re.compile(
+    r"\s*(?:"
+    + re.escape(START) + r".*?" + re.escape(END)
+    + "|"
+    + re.escape(TOC_START) + r".*?" + re.escape(TOC_END)
+    + r")\s*",
+    re.DOTALL,
+)
+
+# One stylesheet for every report, linked rather than inlined, so every page looks the same
+# and a change to the look is one edit. --normalize strips whatever CSS a page brought.
+#
+# The href is relative because reports are opened straight from the folder over file://,
+# where "/report.css" would mean the root of the disk. The ?v=<mtime> query busts the
+# browser cache when the stylesheet changes; run `report-chrome --all` after editing it.
+def _css_version(directory: Path) -> str:
+    try:
+        return str(int((directory / "report.css").stat().st_mtime))
+    except OSError:
+        return "0"
+
+
+def css_link(directory: Path) -> str:
+    return f'<link rel="stylesheet" href="report.css?v={_css_version(directory)}">'
+STYLE_RE = re.compile(r"[ \t]*<style\b[^>]*>.*?</style\s*>\s*", re.IGNORECASE | re.DOTALL)
+BODY_STYLE_RE = re.compile(
+    r"""(<body\b[^>]*?)\s+style\s*=\s*["'][^"']*["']""", re.IGNORECASE
+)
+LINK_RE = re.compile(
+    r"""[ \t]*<link\b[^>]*href\s*=\s*["']/?report\.css(?:\?v=\d+)?["'][^>]*>\s*""", re.IGNORECASE
+)
+
+
+ANCHOR_RE = re.compile(r"<a\b([^>]*)>", re.IGNORECASE)
+HREF_RE = re.compile(r"""\bhref\s*=\s*(["'])(.*?)\1""", re.IGNORECASE | re.DOTALL)
+TARGET_RE = re.compile(r"\btarget\s*=", re.IGNORECASE)
+
+
+def new_tab_links(source: str) -> str:
+    """Give every outbound <a href> target=_blank, leaving in-page and script links alone.
+
+    A link that already names a target keeps it, which is also what makes a re-run a no-op.
+    """
+
+    def repl(m: re.Match) -> str:
+        attrs = m.group(1)
+        href = HREF_RE.search(attrs)
+        if not href or TARGET_RE.search(attrs):
+            return m.group(0)
+        url = href.group(2).strip().lower()
+        if url.startswith(("#", "javascript:", "mailto:", "tel:", "sms:")):
+            return m.group(0)
+        attrs = attrs.rstrip()
+        rel = "" if re.search(r"\brel\s*=", attrs, re.IGNORECASE) else ' rel="noopener"'
+        slash = ""
+        if attrs.endswith("/"):
+            attrs, slash = attrs[:-1].rstrip(), " /"
+        return f'<a{attrs} target="_blank"{rel}{slash}>'
+
+    return ANCHOR_RE.sub(repl, source)
+
+
+def slugify(text: str, used: set[str]) -> str:
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    base = re.sub(r"[^a-zA-Z0-9]+", "-", text).strip("-").lower()[:50] or "section"
+    slug, n = base, 2
+    while slug in used:
+        slug = f"{base}-{n}"
+        n += 1
+    used.add(slug)
+    return slug
+
+
+def plain(markup: str) -> str:
+    return html.unescape(TAG_RE.sub("", markup)).strip()
+
+
+def doc_title(source: str) -> str:
+    m = TITLE_RE.search(source)
+    return plain(m.group(1)) if m else ""
+
+
+def ensure_ids(body: str) -> tuple[str, list[tuple[str, str, str]]]:
+    """Give every h2/h3 an id, and report them in document order.
+
+    Returns the rewritten body and a list of (level, id, text).
+    """
+    used: set[str] = set(ID_RE.findall(body))
+    found: list[tuple[str, str, str]] = []
+
+    def repl(m: re.Match) -> str:
+        tag, attrs, inner = m.group(1).lower(), m.group(2), m.group(3)
+        text = plain(inner)
+        if not text:
+            return m.group(0)
+        existing = ID_RE.search(attrs)
+        if existing:
+            ident = existing.group(1)
+        else:
+            ident = slugify(text, used)
+            attrs = f'{attrs} id="{ident}"' if attrs.strip() else f' id="{ident}"'
+        found.append((tag, ident, text))
+        return f"<{tag}{attrs}>{inner}</{tag}>"
+
+    return HEADING_RE.sub(repl, body), found
+
+
+def build_crumbs(title: str, *, bare: bool = False) -> str:
+    cls = "report-chrome report-chrome-bare" if bare else "report-chrome"
+    return (
+        f"{START}\n"
+        f'<div class="{cls}">\n'
+        '<nav class="report-crumbs" aria-label="Breadcrumb">\n'
+        # target="_self" so new_tab_links leaves it alone: going back is not leaving.
+        '  <a href="index.html" target="_self">Reports</a>\n'
+        '  <span class="sep" aria-hidden="true">/</span>\n'
+        f'  <span class="here" aria-current="page">{html.escape(title or "Report")}</span>\n'
+        "</nav>\n"
+        f"</div>\n{END}"
+    )
+
+
+def build_toc(headings: list[tuple[str, str, str]]) -> str:
+    """The contents box, or "" when there is nothing to navigate.
+
+    One heading is not a structure, it is a heading, and a contents box over it is noise.
+    """
+    if len(headings) < 2:
+        return ""
+    rows = []
+    for level, ident, text in headings:
+        cls = ' class="sub"' if level == "h3" else ""
+        rows.append(f'    <li{cls}><a href="#{ident}">{html.escape(text)}</a></li>')
+    return (
+        f"{TOC_START}\n"
+        '<details class="report-toc report-chrome" open>\n'
+        "  <summary>Contents</summary>\n"
+        "  <ol>\n" + "\n".join(rows) + "\n  </ol>\n"
+        f"</details>\n{TOC_END}"
+    )
+
+
+def strip(source: str) -> str:
+    """Remove what this tool added, so a re-run replaces rather than stacks."""
+    source = FENCE_RE.sub("", source)
+    source = LINK_RE.sub("", source)
+    # The old inline block, from before the shared stylesheet existed.
+    source = re.sub(
+        r'\n?[ \t]*<style id="report-chrome-style">.*?</style>\s*',
+        "\n",
+        source,
+        flags=re.DOTALL,
+    )
+    return source
+
+
+def normalize(source: str) -> tuple[str, int]:
+    """Take away the page's own CSS, so report.css is the only thing styling it.
+
+    This is destructive and deliberately opt-in. A report that genuinely needs its own rules
+    (a chart, a diagram) should keep them, and for that report you do not pass --normalize.
+
+    It also gives a page with no content column a `<main>`, because stripping the CSS from a
+    page whose only layout was a `style=` on `<body>` leaves the prose flush against the
+    window edge. Normalising the colours and leaving the layout broken is half a job.
+    """
+    source, body_n = BODY_STYLE_RE.subn(r"\1", source)
+    source, style_n = STYLE_RE.subn("", source)
+
+    body = BODY_OPEN_RE.search(source)
+    if body and not CONTAINER_RE.search(source, body.end(), body.end() + 600):
+        close = re.search(r"</body\s*>", source, re.IGNORECASE)
+        at = close.start() if close else len(source)
+        source = (
+            source[: body.end()] + "\n<main>\n" + source[body.end():at].strip("\n")
+            + "\n</main>\n" + source[at:]
+        )
+
+    return source, style_n + body_n
+
+
+def apply(path: Path, *, remove: bool = False, strip_css: bool = False) -> str:
+    source = path.read_text(encoding="utf-8")
+    cleaned = strip(source)
+
+    if remove:
+        if cleaned != source:
+            path.write_text(cleaned, encoding="utf-8")
+            return "stripped"
+        return "nothing to strip"
+
+    removed = 0
+    if strip_css:
+        cleaned, removed = normalize(cleaned)
+
+    m = BODY_OPEN_RE.search(cleaned)
+    if not m:
+        # No <body> means no reliable place to put this. Refuse rather than guess: a report
+        # with the contents box in the wrong place is worse than one without it.
+        return "skipped: no <body> tag"
+
+    # Prefer the content column, but only one found near the top of the body: a `<div
+    # class="content">` three screens down is somebody's sidebar, not the page's wrapper.
+    container = CONTAINER_RE.search(cleaned, m.end(), m.end() + 600)
+    cut = container.end() if container else m.end()
+    # No container found, so the block is full bleed and needs its own gutter and width or
+    # it sits flush against the window edge.
+    bare = container is None
+
+    head, tail = cleaned[:cut], cleaned[cut:]
+    tail, headings = ensure_ids(tail)
+
+    toc = build_toc(headings)
+    if toc:
+        h1 = H1_RE.search(tail)
+        if h1:
+            at = h1.end()
+            # Slide past a standfirst if one follows the title, so the contents do not
+            # split the heading from the sentence that explains it.
+            lead = LEAD_RE.match(tail, at)
+            if lead:
+                at = lead.end()
+            tail = f"{tail[:at]}\n{toc}\n{tail[at:]}"
+        else:
+            # No title to sit under, so it goes at the top with the breadcrumb.
+            tail = f"\n{toc}\n{tail}"
+
+    block = build_crumbs(doc_title(cleaned), bare=bare)
+    out = f"{head}\n{block}\n{tail}"
+
+    link = css_link(path.parent)
+    hm = HEAD_CLOSE_RE.search(out)
+    if hm:
+        out = out[: hm.start()] + link + "\n" + out[hm.start():]
+    else:
+        # No </head> to put it in, so it goes immediately before the chrome. A stylesheet
+        # link in the body is valid HTML5 and the browser applies it the same way.
+        out = out.replace(block, link + "\n" + block, 1)
+
+    # Tidy the hole a removed <style> leaves. Only inside <head>, never over the whole file:
+    # collapsing blank lines in the body would edit the contents of a <pre>.
+    hstart = re.search(r"<head\b[^>]*>", out, re.IGNORECASE)
+    hend = HEAD_CLOSE_RE.search(out)
+    if hstart and hend and hend.start() > hstart.end():
+        head_text = re.sub(r"\n{3,}", "\n", out[hstart.end():hend.start()])
+        out = out[: hstart.end()] + head_text + out[hend.start():]
+
+    out = new_tab_links(out)
+
+    path.write_text(out, encoding="utf-8")
+    os.chmod(path, 0o644)
+
+    note = f"breadcrumbs + {len(headings)} heading(s)"
+    if len(headings) < 2:
+        note += ", no contents box"
+    if strip_css:
+        note += f", {removed} own style block(s) removed"
+    return note
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Add breadcrumbs and contents to reports.")
+    ap.add_argument("files", nargs="*", type=Path)
+    ap.add_argument("--all", action="store_true", help="every report in the reports folder")
+    ap.add_argument("--strip", action="store_true", help="remove the block instead")
+    ap.add_argument(
+        "--normalize",
+        action="store_true",
+        help="also remove the page's own <style> blocks, leaving report.css in charge",
+    )
+    ap.add_argument("--dir", type=Path, default=REPORTS_DIR)
+    args = ap.parse_args()
+
+    targets = list(args.files)
+    if args.all:
+        targets += [p for p in sorted(args.dir.glob("*.html")) if p.name != "index.html"]
+    if not targets:
+        ap.error("name a file, or pass --all")
+
+    rc = 0
+    for path in targets:
+        path = path.expanduser()
+        if not path.is_file():
+            print(f"report-chrome: no such file: {path}", file=sys.stderr)
+            rc = 1
+            continue
+        if path.name == "index.html":
+            # The index IS the breadcrumb root; pointing it at itself is a loop.
+            print(f"{path.name}: skipped, this is the index")
+            continue
+        print(f"{path.name}: {apply(path, remove=args.strip, strip_css=args.normalize)}")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

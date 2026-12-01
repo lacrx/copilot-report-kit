@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""Publish an HTML report to a local reports folder.
+
+Copies a report into REPORTS_DIR (default ~/reports) under a dated, slugified
+name, adds breadcrumbs, contents and the shared stylesheet, regenerates the
+index, and prints a file:// link to open it with. Nothing leaves the machine.
+
+Usage:
+    report-publish build/report.html
+    report-publish - --slug water-usage --title "Water usage, October"
+    report-publish report.html --asset chart.png --asset style.css
+    report-publish report.html --replace            # overwrite same-day slug
+    report-publish --list
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import os
+import re
+import shutil
+import subprocess
+import sys
+import unicodedata
+from pathlib import Path
+
+REPORTS_DIR = Path(os.environ.get("REPORTS_DIR", Path.home() / "reports")).expanduser()
+
+# The stylesheet ships with the kit, one level up from bin/. It is copied into the
+# reports folder on first publish, and never overwritten, so a local edit survives.
+KIT_CSS = Path(__file__).resolve().parent.parent / "assets" / "report.css"
+
+# Rolling cap. At REPORTS_MAX + 1 the oldest report is retired, so the folder
+# holds a fixed window of the most recent reports rather than growing forever.
+#
+# Retired, not deleted: an unlink is unrecoverable. The trash lives outside the
+# reports folder so report-index never lists a retired report.
+REPORTS_MAX = int(os.environ.get("REPORTS_MAX", "1000"))
+TRASH_DIR = Path(os.environ.get("REPORTS_TRASH", Path.home() / ".reports-trash")).expanduser()
+
+TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+TAG_RE = re.compile(r"<[^>]+>")
+
+# A published report is always YYYY-MM-DD-<slug>.html, optionally -<n> for a
+# same-day repeat. index.html is the generated index and never a report.
+REPORT_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-.+\.html$")
+
+
+def sibling(name: str) -> str:
+    """Absolute path to a report-* helper living beside this script.
+
+    A non-interactive shell (cron, ssh, an agent's tool call) may not have the
+    kit on PATH. Resolving against this script's own directory works for all of
+    them, and falls back to the bare name for an unusual install.
+    """
+    candidate = Path(__file__).resolve().parent / name
+    return str(candidate) if candidate.exists() else name
+
+# Asset types a browser can use from a report. Anything else is not copied.
+ALLOWED_ASSET_SUFFIXES = {
+    ".css", ".js", ".mjs", ".png", ".jpg", ".jpeg", ".gif", ".svg",
+    ".webp", ".avif", ".ico", ".woff", ".woff2", ".json", ".csv",
+    ".txt", ".pdf", ".html",
+}
+
+
+def slugify(text: str, fallback: str = "report") -> str:
+    text = unicodedata.normalize("NFKD", text)
+    text = text.encode("ascii", "ignore").decode("ascii")
+    text = re.sub(r"[^a-zA-Z0-9]+", "-", text).strip("-").lower()
+    text = re.sub(r"-{2,}", "-", text)
+    return text[:60].strip("-") or fallback
+
+
+def title_of(markup: str) -> str:
+    m = TITLE_RE.search(markup[:8192])
+    if not m:
+        return ""
+    import html as _html
+
+    return _html.unescape(TAG_RE.sub("", m.group(1))).strip()
+
+
+def ensure_css(directory: Path) -> None:
+    """Put the kit's stylesheet in the folder once. Never overwrite a local edit."""
+    target = directory / "report.css"
+    if target.exists() or not KIT_CSS.is_file():
+        return
+    shutil.copy2(KIT_CSS, target)
+    os.chmod(target, 0o644)
+
+
+def report_age_key(path: Path) -> tuple:
+    """Sort key putting the oldest report first.
+
+    The filename carries a date but no time, so same-day reports all compare
+    equal on the date alone. mtime breaks that tie. Filename first rather than
+    mtime alone because report-chrome --all rewrites every file in place, which
+    resets every mtime and would otherwise make the whole folder look new.
+    """
+    return (path.name[:10], path.stat().st_mtime, path.name)
+
+
+def prune(directory: Path, keep: int, dry_run: bool = False) -> list:
+    """Retire the oldest reports until at most `keep` remain.
+
+    Only dated .html reports are considered. Assets published alongside a
+    report (--asset) are left in place: nothing records which report owns an
+    asset, two reports may reference the same filename, and a wrong delete
+    here silently breaks a surviving page. Orphaned assets are a slow leak of
+    kilobytes; a missing chart is a broken report.
+    """
+    if keep <= 0:
+        return []
+    reports = sorted(
+        (p for p in directory.glob("*.html") if REPORT_NAME_RE.match(p.name)),
+        key=report_age_key,
+    )
+    excess = len(reports) - keep
+    if excess <= 0:
+        return []
+
+    retired = []
+    for path in reports[:excess]:
+        if dry_run:
+            retired.append(path.name)
+            continue
+        try:
+            TRASH_DIR.mkdir(parents=True, exist_ok=True)
+            dest = TRASH_DIR / path.name
+            if dest.exists():
+                stamp = dt.datetime.now().strftime("%H%M%S")
+                dest = TRASH_DIR / f"{path.stem}.{stamp}{path.suffix}"
+            shutil.move(str(path), str(dest))
+            retired.append(path.name)
+        except OSError as exc:
+            print(f"report-publish: could not retire {path.name}: {exc}", file=sys.stderr)
+    return retired
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(
+        description="Publish an HTML report to the local reports folder."
+    )
+    ap.add_argument(
+        "source",
+        nargs="?",
+        help="HTML file to publish, or - to read the report from stdin",
+    )
+    ap.add_argument("--slug", help="name for the file (default: from <title>)")
+    ap.add_argument("--title", help="title used for the slug when the HTML has none")
+    ap.add_argument(
+        "--date",
+        default=dt.date.today().isoformat(),
+        help="ISO date prefix for the filename (default: today)",
+    )
+    ap.add_argument(
+        "--asset",
+        action="append",
+        default=[],
+        help="extra file the report references; repeatable",
+    )
+    ap.add_argument(
+        "--replace",
+        action="store_true",
+        help="overwrite an existing report with the same name instead of adding a suffix",
+    )
+    ap.add_argument(
+        "--dir", type=Path, default=REPORTS_DIR, help=f"target directory (default: {REPORTS_DIR})"
+    )
+    ap.add_argument(
+        "--keep-css",
+        action="store_true",
+        help="keep the page's own <style> blocks instead of letting report.css style it",
+    )
+    ap.add_argument("--list", action="store_true", help="list published reports and exit")
+    ap.add_argument(
+        "--max",
+        type=int,
+        default=REPORTS_MAX,
+        help=f"rolling cap: retire the oldest beyond this many (default: {REPORTS_MAX})",
+    )
+    ap.add_argument(
+        "--no-prune", action="store_true", help="publish without applying the rolling cap"
+    )
+    ap.add_argument(
+        "--prune",
+        action="store_true",
+        help="apply the rolling cap now and exit, publishing nothing",
+    )
+    ap.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="with --prune, name what would be retired and change nothing",
+    )
+    args = ap.parse_args()
+
+    if args.prune:
+        directory = args.dir.expanduser()
+        retired = prune(directory, args.max, dry_run=args.dry_run)
+        verb = "would retire" if args.dry_run else "retired"
+        if not retired:
+            total = len([p for p in directory.glob("*.html") if REPORT_NAME_RE.match(p.name)])
+            print(f"nothing to retire: {total} report(s), cap {args.max}")
+            return 0
+        print(f"{verb} {len(retired)} report(s):")
+        for name in retired:
+            print(f"  {name}")
+        if not args.dry_run:
+            print(f"moved to {TRASH_DIR}")
+            index = subprocess.run(
+                [sibling("report-index"), "--dir", str(directory)], capture_output=True, text=True
+            )
+            if index.returncode != 0:
+                print(index.stderr.strip() or "report-index failed", file=sys.stderr)
+        return 0
+
+    directory: Path = args.dir.expanduser()
+    directory.mkdir(parents=True, exist_ok=True)
+    ensure_css(directory)
+
+    if args.list:
+        return subprocess.call([sibling("report-index"), "--print", "--dir", str(directory)])
+
+    if not args.source:
+        ap.error("a source file is required (or - for stdin)")
+
+    # Read the report.
+    if args.source == "-":
+        markup = sys.stdin.read()
+        src_name = ""
+    else:
+        src = Path(args.source).expanduser()
+        if not src.is_file():
+            print(f"report-publish: no such file: {src}", file=sys.stderr)
+            return 1
+        markup = src.read_text(encoding="utf-8", errors="replace")
+        src_name = src.stem
+
+    if not markup.strip():
+        print("report-publish: refusing to publish an empty report", file=sys.stderr)
+        return 1
+
+    # Name it. An explicit --slug wins, then the document's own <title>, then
+    # --title, then the source filename.
+    basis = args.slug or title_of(markup) or args.title or src_name
+    slug = slugify(basis)
+
+    try:
+        date = dt.date.fromisoformat(args.date).isoformat()
+    except ValueError:
+        print(f"report-publish: not an ISO date: {args.date}", file=sys.stderr)
+        return 1
+
+    target = directory / f"{date}-{slug}.html"
+    if target.exists() and not args.replace:
+        # Never silently clobber an earlier report; a second run the same day
+        # gets its own file unless --replace says otherwise.
+        for n in range(2, 100):
+            candidate = directory / f"{date}-{slug}-{n}.html"
+            if not candidate.exists():
+                target = candidate
+                break
+        else:
+            print("report-publish: too many reports with that name today", file=sys.stderr)
+            return 1
+
+    target.write_text(markup, encoding="utf-8")
+    os.chmod(target, 0o644)
+
+    # Breadcrumbs, a contents box when the report has sections, and the shared stylesheet.
+    # Done here rather than asked of whoever writes the report: a thing you have to remember
+    # on every page is a thing that will be missing from some of them.
+    #
+    # --normalize by default, so every report looks like every other one. Each report used to
+    # carry its own palette and typography and two written a week apart looked like two
+    # different sites. --keep-css is the escape hatch for a page whose own rules are the
+    # point, such as one with a chart.
+    cmd = [sibling("report-chrome"), str(target)]
+    if not args.keep_css:
+        cmd.append("--normalize")
+    chrome = subprocess.run(cmd, capture_output=True, text=True)
+    if chrome.returncode != 0:
+        print(chrome.stderr.strip() or "report-chrome failed", file=sys.stderr)
+
+    copied = []
+    skipped = []
+    for raw in args.asset:
+        asset = Path(raw).expanduser()
+        if not asset.is_file():
+            skipped.append(f"{raw} (not a file)")
+            continue
+        if asset.suffix.lower() not in ALLOWED_ASSET_SUFFIXES:
+            skipped.append(f"{raw} (not an asset type: {asset.suffix or 'no suffix'})")
+            continue
+        dest = directory / asset.name
+        shutil.copy2(asset, dest)
+        os.chmod(dest, 0o644)
+        copied.append(asset.name)
+
+    # Apply the rolling cap before the index is built, so one index rebuild
+    # covers both the new report and any retirement it triggered.
+    retired = [] if args.no_prune else prune(directory, args.max)
+
+    # Rebuild the index so the new report is listed.
+    index = subprocess.run(
+        [sibling("report-index"), "--dir", str(directory)],
+        capture_output=True,
+        text=True,
+    )
+    if index.returncode != 0:
+        print(index.stderr.strip() or "report-index failed", file=sys.stderr)
+
+    print(f"published: {target}")
+    if copied:
+        print(f"assets:    {', '.join(copied)}")
+    if retired:
+        print(f"retired:   {len(retired)} over cap {args.max} -> {TRASH_DIR}")
+        for name in retired:
+            print(f"           {name}")
+    for note in skipped:
+        print(f"skipped:   {note}", file=sys.stderr)
+    print(target.resolve().as_uri())
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
