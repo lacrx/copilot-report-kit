@@ -37,8 +37,6 @@ Update with `git pull`. Run `./install.sh` again if `config/copilot-instructions
 | Variable | Default | Effect |
 |---|---|---|
 | `REPORTS_DIR` | `~/reports` | Where reports go |
-| `REPORTS_MAX` | `1000` | Older reports move to the trash folder |
-| `REPORTS_TRASH` | `~/.reports-trash` | Where retired reports go. Nothing is deleted |
 | `COPILOT_HOME` | `~/.copilot` | Copilot CLI config folder |
 | `BIN_DIR` | `~/.local/bin` | Where the scripts are linked |
 
