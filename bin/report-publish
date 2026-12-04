@@ -31,20 +31,8 @@ REPORTS_DIR = Path(os.environ.get("REPORTS_DIR", Path.home() / "reports")).expan
 # reports folder on first publish, and never overwritten, so a local edit survives.
 KIT_CSS = Path(__file__).resolve().parent.parent / "assets" / "report.css"
 
-# Rolling cap. At REPORTS_MAX + 1 the oldest report is retired, so the folder
-# holds a fixed window of the most recent reports rather than growing forever.
-#
-# Retired, not deleted: an unlink is unrecoverable. The trash lives outside the
-# reports folder so report-index never lists a retired report.
-REPORTS_MAX = int(os.environ.get("REPORTS_MAX", "1000"))
-TRASH_DIR = Path(os.environ.get("REPORTS_TRASH", Path.home() / ".reports-trash")).expanduser()
-
 TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 TAG_RE = re.compile(r"<[^>]+>")
-
-# A published report is always YYYY-MM-DD-<slug>.html, optionally -<n> for a
-# same-day repeat. index.html is the generated index and never a report.
-REPORT_NAME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}-.+\.html$")
 
 
 def sibling(name: str) -> str:
@@ -91,54 +79,6 @@ def ensure_css(directory: Path) -> None:
     os.chmod(target, 0o644)
 
 
-def report_age_key(path: Path) -> tuple:
-    """Sort key putting the oldest report first.
-
-    The filename carries a date but no time, so same-day reports all compare
-    equal on the date alone. mtime breaks that tie. Filename first rather than
-    mtime alone because report-chrome --all rewrites every file in place, which
-    resets every mtime and would otherwise make the whole folder look new.
-    """
-    return (path.name[:10], path.stat().st_mtime, path.name)
-
-
-def prune(directory: Path, keep: int, dry_run: bool = False) -> list:
-    """Retire the oldest reports until at most `keep` remain.
-
-    Only dated .html reports are considered. Assets published alongside a
-    report (--asset) are left in place: nothing records which report owns an
-    asset, two reports may reference the same filename, and a wrong delete
-    here silently breaks a surviving page. Orphaned assets are a slow leak of
-    kilobytes; a missing chart is a broken report.
-    """
-    if keep <= 0:
-        return []
-    reports = sorted(
-        (p for p in directory.glob("*.html") if REPORT_NAME_RE.match(p.name)),
-        key=report_age_key,
-    )
-    excess = len(reports) - keep
-    if excess <= 0:
-        return []
-
-    retired = []
-    for path in reports[:excess]:
-        if dry_run:
-            retired.append(path.name)
-            continue
-        try:
-            TRASH_DIR.mkdir(parents=True, exist_ok=True)
-            dest = TRASH_DIR / path.name
-            if dest.exists():
-                stamp = dt.datetime.now().strftime("%H%M%S")
-                dest = TRASH_DIR / f"{path.stem}.{stamp}{path.suffix}"
-            shutil.move(str(path), str(dest))
-            retired.append(path.name)
-        except OSError as exc:
-            print(f"report-publish: could not retire {path.name}: {exc}", file=sys.stderr)
-    return retired
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(
         description="Publish an HTML report to the local reports folder."
@@ -175,46 +115,7 @@ def main() -> int:
         help="keep the page's own <style> blocks instead of letting report.css style it",
     )
     ap.add_argument("--list", action="store_true", help="list published reports and exit")
-    ap.add_argument(
-        "--max",
-        type=int,
-        default=REPORTS_MAX,
-        help=f"rolling cap: retire the oldest beyond this many (default: {REPORTS_MAX})",
-    )
-    ap.add_argument(
-        "--no-prune", action="store_true", help="publish without applying the rolling cap"
-    )
-    ap.add_argument(
-        "--prune",
-        action="store_true",
-        help="apply the rolling cap now and exit, publishing nothing",
-    )
-    ap.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="with --prune, name what would be retired and change nothing",
-    )
     args = ap.parse_args()
-
-    if args.prune:
-        directory = args.dir.expanduser()
-        retired = prune(directory, args.max, dry_run=args.dry_run)
-        verb = "would retire" if args.dry_run else "retired"
-        if not retired:
-            total = len([p for p in directory.glob("*.html") if REPORT_NAME_RE.match(p.name)])
-            print(f"nothing to retire: {total} report(s), cap {args.max}")
-            return 0
-        print(f"{verb} {len(retired)} report(s):")
-        for name in retired:
-            print(f"  {name}")
-        if not args.dry_run:
-            print(f"moved to {TRASH_DIR}")
-            index = subprocess.run(
-                [sibling("report-index"), "--dir", str(directory)], capture_output=True, text=True
-            )
-            if index.returncode != 0:
-                print(index.stderr.strip() or "report-index failed", file=sys.stderr)
-        return 0
 
     directory: Path = args.dir.expanduser()
     directory.mkdir(parents=True, exist_ok=True)
@@ -299,10 +200,6 @@ def main() -> int:
         os.chmod(dest, 0o644)
         copied.append(asset.name)
 
-    # Apply the rolling cap before the index is built, so one index rebuild
-    # covers both the new report and any retirement it triggered.
-    retired = [] if args.no_prune else prune(directory, args.max)
-
     # Rebuild the index so the new report is listed.
     index = subprocess.run(
         [sibling("report-index"), "--dir", str(directory)],
@@ -315,10 +212,6 @@ def main() -> int:
     print(f"published: {target}")
     if copied:
         print(f"assets:    {', '.join(copied)}")
-    if retired:
-        print(f"retired:   {len(retired)} over cap {args.max} -> {TRASH_DIR}")
-        for name in retired:
-            print(f"           {name}")
     for note in skipped:
         print(f"skipped:   {note}", file=sys.stderr)
     print(target.resolve().as_uri())

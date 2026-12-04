@@ -36,8 +36,7 @@ report-publish --list                      # list what is published
 ```
 
 The file name is `YYYY-MM-DD-<slug>.html`, with the slug from `<title>`. A second report
-with the same name on the same day gets `-2`. The folder keeps the newest 1,000 reports.
-Older ones move to `~/.reports-trash`, and nothing is deleted.
+with the same name on the same day gets `-2`. Reports are kept indefinitely.
 
 ## Write the page
 
